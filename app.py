@@ -14,7 +14,7 @@ load_dotenv()
 YOUTUBE_API_KEY = os.getenv("YOUTUBE_API_KEY")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
-st.set_page_config(page_title="YouTubeコメント分析システム V4 (4段階プリセット＋自動判定版)", layout="wide")
+st.set_page_config(page_title="YouTubeコメント分析システム V5 (プリセット＋自動判定＋カスタム版)", layout="wide")
 
 if not YOUTUBE_API_KEY or not OPENAI_API_KEY:
     st.error("❌ APIキーが見つかりません。.env に YOUTUBE_API_KEY と OPENAI_API_KEY を設定してください。")
@@ -39,9 +39,10 @@ FEATURES = [
 ]
 FEATURE_KEYS = [f["key"] for f in FEATURES]
 
-# 2.5 4段階プリセットモード・初回自動判定の定義 -----------------------
+# 2.5 4段階プリセットモード・初回自動判定・カスタムモードの定義 -------
 PRESET_MODES = ["最小限モード", "ライトモード", "バランスモード", "厳格モード"]
-ALL_MODES = ["フィルタリングなし（元のコメント欄）"] + PRESET_MODES
+CUSTOM_MODE_NAME = "カスタムモード"
+ALL_MODES = ["フィルタリングなし（元のコメント欄）"] + PRESET_MODES + [CUSTOM_MODE_NAME]
 
 MODE_DESCRIPTIONS = {
     "フィルタリングなし（元のコメント欄）": "フィルタリングを行わず、取得したすべてのコメントをそのまま表示します（比較用ベースライン）。",
@@ -49,7 +50,75 @@ MODE_DESCRIPTIONS = {
     "ライトモード": "建設性のない煽りや冷やかしを除外し、意見のあるコメントを残します（表示目安：約73%）。",
     "バランスモード": "感情的・非論理的な挑発を除外し、建設的な議論を中心に表示します（表示目安：約62%）。",
     "厳格モード": "攻撃性や負の感情を含むコメントを広く除外し、穏当な意見のみを表示します（表示目安：約26%）。",
+    CUSTOM_MODE_NAME: "各評価指標のON/OFFとしきい値を自由に設定し、自分好みにフィルタリングします（どれか1つの条件に当てはまるコメントを非表示）。",
 }
+
+# カスタムモード用の初期値・テンプレート
+CUSTOM_TEMPLATES = {
+    "暴言・煽り対策": {
+        "atk_on": True, "atk_min": 2,
+        "pro_on": True, "pro_min": 2,
+        "log_on": False, "log_min": 1,
+        "con_on": False, "con_min": 1,
+        "sen_on": False, "sen_range": (-1, 2),
+        "ctx_on": False, "ctx_min": 3,
+    },
+    "議論重視": {
+        "atk_on": True, "atk_min": 2,
+        "pro_on": True, "pro_min": 2,
+        "log_on": True, "log_min": 1,
+        "con_on": True, "con_min": 1,
+        "sen_on": False, "sen_range": (-1, 2),
+        "ctx_on": False, "ctx_min": 3,
+    },
+    "厳格モード相当": {
+        "atk_on": True, "atk_min": 1,
+        "pro_on": True, "pro_min": 2,
+        "log_on": True, "log_min": 1,
+        "con_on": True, "con_min": 1,
+        "sen_on": True, "sen_range": (0, 2),
+        "ctx_on": False, "ctx_min": 3,
+    },
+    "すべて解除": {
+        "atk_on": False, "atk_min": 2,
+        "pro_on": False, "pro_min": 2,
+        "log_on": False, "log_min": 1,
+        "con_on": False, "con_min": 1,
+        "sen_on": False, "sen_range": (-1, 2),
+        "ctx_on": False, "ctx_min": 3,
+    },
+}
+DEFAULT_CUSTOM_CONFIG = CUSTOM_TEMPLATES["暴言・煽り対策"]
+
+def init_custom_config():
+    for k, v in DEFAULT_CUSTOM_CONFIG.items():
+        state_key = f"custom_{k}"
+        if state_key not in st.session_state:
+            st.session_state[state_key] = v
+
+def apply_custom_template(template_name: str):
+    for k, v in CUSTOM_TEMPLATES[template_name].items():
+        st.session_state[f"custom_{k}"] = v
+
+def get_custom_config() -> dict:
+    return {k: st.session_state[f"custom_{k}"] for k in DEFAULT_CUSTOM_CONFIG}
+
+def format_custom_conditions(cfg: dict) -> str:
+    parts = []
+    if cfg["atk_on"]:
+        parts.append(f"攻撃性 {cfg['atk_min']}以上を非表示")
+    if cfg["pro_on"]:
+        parts.append(f"挑発性 {cfg['pro_min']}以上を非表示")
+    if cfg["log_on"]:
+        parts.append(f"論理性 {cfg['log_min']}未満を非表示")
+    if cfg["con_on"]:
+        parts.append(f"建設性 {cfg['con_min']}未満を非表示")
+    if cfg["sen_on"]:
+        lo, hi = cfg["sen_range"]
+        parts.append(f"感情極性 {lo}〜{hi}以外を非表示")
+    if cfg["ctx_on"]:
+        parts.append(f"文脈依存性 {cfg['ctx_min']}以上を非表示")
+    return " ／ ".join(parts) if parts else "条件なし（全件表示）"
 
 # 初回自動判定用サンプル10件（出題バイアス防止のためシャッフル順で配置）
 CALIBRATION_SAMPLES = [
@@ -65,9 +134,9 @@ CALIBRATION_SAMPLES = [
     {"id": 6, "text": "少子化っていうか、働かねえ若者やサボってるだけの生活保護受給者なんとかせぇよって思うけどね。", "攻撃性": 2, "挑発性": 2, "論理性": 1, "建設性": 1, "感情極性": -1},
 ]
 
-def should_hide_comment(scores: dict, mode: str) -> bool:
+def should_hide_comment(scores: dict, mode: str, custom_config=None) -> bool:
     """
-    確定した4段階プリセットモードの条件式に基づき、非表示にすべきなら True を返す。
+    4段階プリセットモードまたはカスタムモードの条件式に基づき、非表示にすべきなら True を返す。
     """
     if mode == "フィルタリングなし（元のコメント欄）":
         return False
@@ -97,6 +166,26 @@ def should_hide_comment(scores: dict, mode: str) -> bool:
     m4 = (atk >= 1) or (pro >= 2) or (log == 0) or (con == 0) or (sen <= -1)
     if mode == "厳格モード":
         return m4
+
+    # ⑤ カスタムモード（ONにした条件のいずれか1つに該当したら非表示）
+    if mode == CUSTOM_MODE_NAME:
+        cfg = custom_config if custom_config is not None else get_custom_config()
+        if cfg["atk_on"] and atk >= cfg["atk_min"]:
+            return True
+        if cfg["pro_on"] and pro >= cfg["pro_min"]:
+            return True
+        if cfg["log_on"] and log < cfg["log_min"]:
+            return True
+        if cfg["con_on"] and con < cfg["con_min"]:
+            return True
+        if cfg["sen_on"]:
+            lo, hi = cfg["sen_range"]
+            if not (lo <= sen <= hi):
+                return True
+        ctx = scores.get("文脈依存性")
+        if cfg["ctx_on"] and ctx is not None and not pd.isna(ctx) and ctx >= cfg["ctx_min"]:
+            return True
+        return False
 
     return False
 
@@ -362,7 +451,7 @@ def analyze_comment(comment_text, video_context):
 
 
 # ==============================================================================
-# 3. メインシステム（4段階プリセット＋初回自動判定UI）
+# 3. メインシステム（4段階プリセット＋初回自動判定＋カスタムUI）
 # ==============================================================================
 if "selected_mode" not in st.session_state:
     st.session_state["selected_mode"] = "バランスモード"
@@ -370,10 +459,11 @@ if "calibration_done" not in st.session_state:
     st.session_state["calibration_done"] = False
 if "pending_mode" in st.session_state:
     st.session_state["selected_mode"] = st.session_state.pop("pending_mode")
+init_custom_config()
 
-st.title("🎥 YouTubeコメント分析システム (4段階プリセット＋自動判定版)")
+st.title("🎥 YouTubeコメント分析システム (プリセット＋自動判定＋カスタム版)")
 
-# サイドバー：フィルタリングモード選択（元のコメント欄との比較も可能）
+# サイドバー：フィルタリングモード選択
 st.sidebar.header("🔧 フィルタリングモード設定")
 selected_mode = st.sidebar.radio(
     "適用するモードを選択（手動切替も可）",
@@ -381,6 +471,88 @@ selected_mode = st.sidebar.radio(
     key="selected_mode"
 )
 st.sidebar.info(MODE_DESCRIPTIONS[selected_mode])
+
+# カスタムモード選択時のみ詳細設定UIを表示
+if selected_mode == CUSTOM_MODE_NAME:
+    st.sidebar.markdown("---")
+    st.sidebar.markdown("### 🎛️ カスタム条件の設定")
+    st.sidebar.caption("ONにした条件の**どれか1つでも当てはまる**コメントを非表示にします。")
+
+    st.sidebar.caption("ひな形から一括セット：")
+    tpl_col1, tpl_col2 = st.sidebar.columns(2)
+    with tpl_col1:
+        st.button("暴言・煽り対策", use_container_width=True, on_click=apply_custom_template, args=("暴言・煽り対策",))
+        st.button("厳格モード相当", use_container_width=True, on_click=apply_custom_template, args=("厳格モード相当",))
+    with tpl_col2:
+        st.button("議論重視", use_container_width=True, on_click=apply_custom_template, args=("議論重視",))
+        st.button("すべて解除", use_container_width=True, on_click=apply_custom_template, args=("すべて解除",))
+
+    st.sidebar.markdown("")
+
+    # 1. 攻撃性
+    st.sidebar.checkbox("攻撃性で除外", key="custom_atk_on")
+    st.sidebar.slider(
+        "非表示にする攻撃性の下限",
+        min_value=1, max_value=3,
+        key="custom_atk_min",
+        disabled=not st.session_state["custom_atk_on"],
+        help="選んだ値以上のコメントを非表示（例：2ならスコア2・3を除外）"
+    )
+
+    # 2. 挑発性
+    st.sidebar.checkbox("挑発性で除外", key="custom_pro_on")
+    st.sidebar.slider(
+        "非表示にする挑発性の下限",
+        min_value=1, max_value=3,
+        key="custom_pro_min",
+        disabled=not st.session_state["custom_pro_on"],
+        help="選んだ値以上のコメントを非表示（例：2ならスコア2・3を除外）"
+    )
+
+    # 3. 論理性
+    st.sidebar.checkbox("論理性で絞り込み", key="custom_log_on")
+    st.sidebar.slider(
+        "表示に必要な論理性の下限",
+        min_value=1, max_value=3,
+        key="custom_log_min",
+        disabled=not st.session_state["custom_log_on"],
+        help="選んだ値未満のコメントを非表示（例：1ならスコア0を除外）"
+    )
+
+    # 4. 建設性
+    st.sidebar.checkbox("建設性で絞り込み", key="custom_con_on")
+    st.sidebar.slider(
+        "表示に必要な建設性の下限",
+        min_value=1, max_value=3,
+        key="custom_con_min",
+        disabled=not st.session_state["custom_con_on"],
+        help="選んだ値未満のコメントを非表示（例：1ならスコア0を除外）"
+    )
+
+    # 5. 感情極性
+    st.sidebar.checkbox("感情極性で絞り込み", key="custom_sen_on")
+    st.sidebar.slider(
+        "表示する感情トーンの範囲",
+        min_value=-2, max_value=2,
+        key="custom_sen_range",
+        disabled=not st.session_state["custom_sen_on"],
+        help="指定範囲から外れたコメントを非表示（例：0〜2ならネガティブを除外）"
+    )
+
+    # 6. 文脈依存性（任意）
+    st.sidebar.checkbox("文脈依存性で除外（任意）", key="custom_ctx_on")
+    st.sidebar.slider(
+        "非表示にする文脈依存性の下限",
+        min_value=1, max_value=3,
+        key="custom_ctx_min",
+        disabled=not st.session_state["custom_ctx_on"],
+        help="外部の背景知識が必要なコメントを除外したい場合にONにします"
+    )
+
+active_custom_config = get_custom_config()
+
+if selected_mode == CUSTOM_MODE_NAME:
+    st.sidebar.caption(f"**現在の条件：** {format_custom_conditions(active_custom_config)}")
 
 if "calibration_result" in st.session_state:
     st.sidebar.markdown("---")
@@ -423,7 +595,7 @@ with st.expander("🎯 初回自動モード判定アンケート（10問・約3
 
 if st.session_state["calibration_done"] and "calibration_result" in st.session_state:
     best_m = st.session_state["calibration_result"]["best_mode"]
-    st.success(f"✅ 自動判定完了：あなたに最適なモードは **「{best_m}」** です（左のサイドバーからいつでも他のモードや「フィルタリングなし」と比較できます）。")
+    st.success(f"✅ 自動判定完了：あなたに最適なモードは **「{best_m}」** です（左のサイドバーからいつでも他のモード・「フィルタリングなし」・「カスタムモード」と比較できます）。")
 
 # 動画検索・選択ステートの初期化
 for key, default in [
@@ -531,35 +703,40 @@ with st.expander("📂 評価実験用：事前分析済みCSVを読み込む", 
 
 if "analysis_df" in st.session_state:
     df = st.session_state["analysis_df"].copy()
-    
-    for idx, row in df.iterrows():
+
+    context_badges = []
+    statuses = []
+    for _, row in df.iterrows():
         scores_dict = {
             "攻撃性": row.get("攻撃性_score"),
             "挑発性": row.get("挑発性_score"),
             "論理性": row.get("論理性_score"),
             "建設性": row.get("建設性_score"),
             "感情極性": row.get("感情極性_score"),
+            "文脈依存性": row.get("文脈依存性_score"),
         }
-        
-        df.at[idx, "文脈補足"] = get_context_badge(row.get("文脈依存性_score"))
-        
-        if any(v is None or pd.isna(v) for v in scores_dict.values()):
-            df.at[idx, "自動判定"] = "❓ 判定不能"
+        context_badges.append(get_context_badge(scores_dict["文脈依存性"]))
+
+        core_scores = [scores_dict[k] for k in ["攻撃性", "挑発性", "論理性", "建設性", "感情極性"]]
+        if any(v is None or pd.isna(v) for v in core_scores):
+            statuses.append("❓ 判定不能")
             continue
-            
-        is_hide = should_hide_comment(scores_dict, selected_mode)
-        if is_hide:
-            df.at[idx, "自動判定"] = "🚨 非表示"
-        else:
-            df.at[idx, "自動判定"] = "✅ 表示"
-            
+
+        is_hide = should_hide_comment(scores_dict, selected_mode, active_custom_config)
+        statuses.append("🚨 非表示" if is_hide else "✅ 表示")
+
+    df["文脈補足"] = context_badges
+    df["自動判定"] = statuses
+
     df_ok = df[df["自動判定"] == "✅ 表示"].reset_index(drop=True)
     df_ng = df[df["自動判定"] == "🚨 非表示"].reset_index(drop=True)
-    
+
     st.markdown(f"### 📊 【{selected_mode}】でのフィルタリング結果")
-    
+    if selected_mode == CUSTOM_MODE_NAME:
+        st.info(f"⚙️ 適用中のカスタム条件（いずれか1つに該当で非表示）：{format_custom_conditions(active_custom_config)}")
+
     tab1, tab2 = st.tabs([f"🟢 表示されるコメント ({len(df_ok)}件)", f"🚨 非表示になったコメント ({len(df_ng)}件)"])
-    
+
     column_config = {
         "自動判定": st.column_config.TextColumn("🤖 判定", width="small"),
         "コメント": st.column_config.TextColumn("📝 コメント", width="large"),
@@ -568,21 +745,24 @@ if "analysis_df" in st.session_state:
     }
     for f in FEATURES:
         column_config[f"{f['key']}_score"] = st.column_config.NumberColumn(f["key"], format="%d")
-    
+
     cols_order = ["自動判定", "コメント", "文脈補足", "総合コメント"] + [f"{feat['key']}_score" for feat in FEATURES]
     cols_order = [c for c in cols_order if c in df.columns]
-    
+
     with tab1:
         st.dataframe(df_ok[cols_order], use_container_width=True, column_config=column_config, hide_index=True)
-        
+
     with tab2:
         st.dataframe(df_ng[cols_order], use_container_width=True, column_config=column_config, hide_index=True)
 
     # ---------------------------------------------
-    # 【追加】分析結果をダウンロードするボタン
+    # 分析結果をダウンロードするボタン（カスタム条件も記録）
     # ---------------------------------------------
     st.markdown("---")
-    csv_data = df.to_csv(index=False, encoding='utf-8-sig')
+    export_df = df.copy()
+    export_df["適用モード"] = selected_mode
+    export_df["カスタム条件"] = format_custom_conditions(active_custom_config) if selected_mode == CUSTOM_MODE_NAME else "―"
+    csv_data = export_df.to_csv(index=False, encoding="utf-8-sig")
     st.download_button(
         label="📥 分析結果をCSVでダウンロードして保存",
         data=csv_data,
