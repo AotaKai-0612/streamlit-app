@@ -4,4 +4,4 @@ tqdm
 pandas
 streamlit
 python-dotenv
-youtube-transcript-api
+youtube-transcript-api>=1.0.0
