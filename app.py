@@ -39,11 +39,20 @@ FEATURES = [
 ]
 FEATURE_KEYS = [f["key"] for f in FEATURES]
 
-# ★変更①：評価実験の対象動画IDと、GitHubに置いた固定CSVのパスを追加
+# ★変更①：対象動画ID・固定CSVパス・固定動画コンテキストを追加
 EVAL_VIDEO_ID = "dqm3S8ZbMLI"
 EVAL_CSV_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     "filtering_result_フィルタリングなし（元のコメント欄）.csv"
+)
+EVAL_VIDEO_CONTEXT = (
+    "【動画の主旨・議題】2025年10月4日の自民党総裁選で、決選投票（高市早苗氏185票・小泉進次郎氏156票）の末、"
+    "高市早苗氏が女性初の新総裁に選出されたことを報じるニュース（1回目投票は高市氏183票・小泉氏164票で5候補による争い）。"
+    "【主な立場・発言】高市氏は3度目の挑戦で勝利し、全世代の総力結集による党の立て直しを呼びかけるとともに、"
+    "全員に馬車馬のように働いてもらうことや、自身もワークライフバランスという言葉を捨てて働き続ける強い覚悟を表明した。"
+    "敗れた小泉氏は自身の力不足と受け止め、一議員として党の総力結集に力を尽くす意向を示した。"
+    "【議論・批判の対象になりやすい点】10月15日召集予定の臨時国会で新総理に指名される見通しだが、少数与党としての野党連携や、"
+    "「ワークライフバランスを捨てる」「馬車馬のように働く」といった強い表現への賛否（覚悟への評価や働き方への懸念）が議論・批判の対象になりやすい。"
 )
 
 # 2.5 4段階プリセットモード・初回自動判定・カスタムモードの定義 -------
@@ -326,10 +335,14 @@ def select_video(video_id: str, title: str):
         "selected_title": title,
     })
     st.session_state.pop("analysis_df", None)
-    with st.spinner("動画の文脈を解析中（字幕を取得・要約しています）..."):
-        transcript_text = get_video_transcript(video_id)
-        context_text = generate_video_context(title, transcript_text)
-        st.session_state["video_context"] = context_text
+    # ★変更②：対象動画IDのときだけ固定コンテキストを使い、IPブロックの影響を防ぐ
+    if video_id == EVAL_VIDEO_ID:
+        st.session_state["video_context"] = EVAL_VIDEO_CONTEXT
+    else:
+        with st.spinner("動画の文脈を解析中（字幕を取得・要約しています）..."):
+            transcript_text = get_video_transcript(video_id)
+            context_text = generate_video_context(title, transcript_text)
+            st.session_state["video_context"] = context_text
     st.rerun()
 
 def get_comments(video_id, max_comments=120):
@@ -364,8 +377,7 @@ def get_video_transcript(video_id):
         return f"字幕取得不可: {e}"
 
 def generate_video_context(video_title, transcript_text):
-    # ★変更②：デバッグ用の「\nエラー内容: ...」を削除
-    if transcript_text.startswith("字幕取得不可"): return f"※字幕が取得できなかったため、タイトル「{video_title}」から推測される一般的な文脈で評価してください。"
+    if transcript_text.startswith("字幕取得不可"): return f"※字幕が取得できなかったため、タイトル「{video_title}」から推測される一般的な文脈で評価してください。\nエラー内容: {transcript_text}"
     prompt = f"以下のYouTube動画のタイトルと字幕（一部）を読み、コメントを正確に分析するための【前提知識（コンテキスト）】を400文字程度で出力してください。\n\n内容に含めるべき点：\n1. 動画の主旨と主要な議題\n2. 出演者の主な立場や主張\n3. 議論の中で起こった象徴的な出来事や、批判の対象になりそうな発言・行動\n\nタイトル: {video_title}\n字幕データ: {transcript_text}"
     try:
         resp = client.chat.completions.create(model="gpt-4o-mini", messages=[{"role":"user", "content": prompt}], temperature=0.3)
@@ -708,13 +720,7 @@ else:
                 df = pd.DataFrame(rows)
                 st.session_state["analysis_df"] = df
 
-# 評価実験用：事前分析済みCSVの読み込み機能
-with st.expander("📂 評価実験用：事前分析済みCSVを読み込む", expanded=False):
-    uploaded_csv = st.file_uploader("保存済みの分析結果CSVを選択", type=["csv"])
-    if uploaded_csv is not None:
-        # ★変更④：文字化け防止のため encoding="utf-8-sig" を追加
-        st.session_state["analysis_df"] = pd.read_csv(uploaded_csv, encoding="utf-8-sig")
-        st.success("✅ 分析済みCSVを読み込みました。")
+# ★変更④：「📂 評価実験用：事前分析済みCSVを読み込む」のブロックを削除
 
 if "analysis_df" in st.session_state:
     df = st.session_state["analysis_df"].copy()
