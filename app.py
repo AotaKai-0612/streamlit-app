@@ -357,7 +357,7 @@ def get_video_transcript(video_id):
         return f"字幕取得不可: {e}"
 
 def generate_video_context(video_title, transcript_text):
-    if transcript_text.startswith("字幕取得不可"): return f"※字幕が取得できなかったため、タイトル「{video_title}」から推測される一般的な文脈で評価してください。"
+    if transcript_text.startswith("字幕取得不可"): return f"※字幕が取得できなかったため、タイトル「{video_title}」から推測される一般的な文脈で評価してください。\nエラー内容: {transcript_text}"
     prompt = f"以下のYouTube動画のタイトルと字幕（一部）を読み、コメントを正確に分析するための【前提知識（コンテキスト）】を400文字程度で出力してください。\n\n内容に含めるべき点：\n1. 動画の主旨と主要な議題\n2. 出演者の主な立場や主張\n3. 議論の中で起こった象徴的な出来事や、批判の対象になりそうな発言・行動\n\nタイトル: {video_title}\n字幕データ: {transcript_text}"
     try:
         resp = client.chat.completions.create(model="gpt-4o-mini", messages=[{"role":"user", "content": prompt}], temperature=0.3)
