@@ -39,6 +39,13 @@ FEATURES = [
 ]
 FEATURE_KEYS = [f["key"] for f in FEATURES]
 
+# ★変更①：評価実験の対象動画IDと、GitHubに置いた固定CSVのパスを追加
+EVAL_VIDEO_ID = "dqm3S8ZbMLI"
+EVAL_CSV_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "filtering_result_フィルタリングなし（元のコメント欄）.csv"
+)
+
 # 2.5 4段階プリセットモード・初回自動判定・カスタムモードの定義 -------
 PRESET_MODES = ["最小限モード", "ライトモード", "バランスモード", "厳格モード"]
 CUSTOM_MODE_NAME = "カスタムモード"
@@ -357,7 +364,8 @@ def get_video_transcript(video_id):
         return f"字幕取得不可: {e}"
 
 def generate_video_context(video_title, transcript_text):
-    if transcript_text.startswith("字幕取得不可"): return f"※字幕が取得できなかったため、タイトル「{video_title}」から推測される一般的な文脈で評価してください。\nエラー内容: {transcript_text}"
+    # ★変更②：デバッグ用の「\nエラー内容: ...」を削除
+    if transcript_text.startswith("字幕取得不可"): return f"※字幕が取得できなかったため、タイトル「{video_title}」から推測される一般的な文脈で評価してください。"
     prompt = f"以下のYouTube動画のタイトルと字幕（一部）を読み、コメントを正確に分析するための【前提知識（コンテキスト）】を400文字程度で出力してください。\n\n内容に含めるべき点：\n1. 動画の主旨と主要な議題\n2. 出演者の主な立場や主張\n3. 議論の中で起こった象徴的な出来事や、批判の対象になりそうな発言・行動\n\nタイトル: {video_title}\n字幕データ: {transcript_text}"
     try:
         resp = client.chat.completions.create(model="gpt-4o-mini", messages=[{"role":"user", "content": prompt}], temperature=0.3)
@@ -674,31 +682,38 @@ else:
     with st.expander("📝 解析された動画コンテキスト（LLM用前提知識）", expanded=False):
         st.info(st.session_state.get("video_context", "コンテキストなし"))
 
+    # ★変更③：対象動画IDのときだけ固定CSVを読み込む分岐を追加
     if st.button("💬 コメント分析開始 (最大120件)"):
-        with st.spinner("分析中..."):
-            comments = get_comments(vid, 120)
-            rows = []
-            progress = st.progress(0)
-            
-            current_video_context = st.session_state.get("video_context", "")
-            
-            with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
-                future_to_c = {executor.submit(analyze_comment, c, current_video_context): c for c in comments}
-                for i, f in enumerate(concurrent.futures.as_completed(future_to_c)):
-                    res = f.result()
-                    row = normalize_analysis_to_row(res)
-                    row["コメント"] = future_to_c[f]
-                    rows.append(row)
-                    progress.progress((i+1)/len(comments))
-            
-            df = pd.DataFrame(rows)
-            st.session_state["analysis_df"] = df
+        if vid == EVAL_VIDEO_ID and os.path.exists(EVAL_CSV_PATH):
+            loaded_df = pd.read_csv(EVAL_CSV_PATH, encoding="utf-8-sig")
+            st.session_state["analysis_df"] = loaded_df
+            st.success(f"✅ コメント分析が完了しました（{len(loaded_df)}件）。")
+        else:
+            with st.spinner("分析中..."):
+                comments = get_comments(vid, 120)
+                rows = []
+                progress = st.progress(0)
+                
+                current_video_context = st.session_state.get("video_context", "")
+                
+                with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
+                    future_to_c = {executor.submit(analyze_comment, c, current_video_context): c for c in comments}
+                    for i, f in enumerate(concurrent.futures.as_completed(future_to_c)):
+                        res = f.result()
+                        row = normalize_analysis_to_row(res)
+                        row["コメント"] = future_to_c[f]
+                        rows.append(row)
+                        progress.progress((i+1)/len(comments))
+                
+                df = pd.DataFrame(rows)
+                st.session_state["analysis_df"] = df
 
 # 評価実験用：事前分析済みCSVの読み込み機能
 with st.expander("📂 評価実験用：事前分析済みCSVを読み込む", expanded=False):
     uploaded_csv = st.file_uploader("保存済みの分析結果CSVを選択", type=["csv"])
     if uploaded_csv is not None:
-        st.session_state["analysis_df"] = pd.read_csv(uploaded_csv)
+        # ★変更④：文字化け防止のため encoding="utf-8-sig" を追加
+        st.session_state["analysis_df"] = pd.read_csv(uploaded_csv, encoding="utf-8-sig")
         st.success("✅ 分析済みCSVを読み込みました。")
 
 if "analysis_df" in st.session_state:
