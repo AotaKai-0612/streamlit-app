@@ -39,14 +39,9 @@ FEATURES = [
 ]
 FEATURE_KEYS = [f["key"] for f in FEATURES]
 
-# ★変更①：対象動画ID・固定CSVパス・固定動画コンテキストを追加
+# 評価対象動画IDと、字幕取得に失敗したときだけ使う予備の動画要約（改行入り）
 EVAL_VIDEO_ID = "dqm3S8ZbMLI"
-EVAL_CSV_PATH = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    "filtering_result_フィルタリングなし（元のコメント欄）.csv"
-)
 EVAL_VIDEO_CONTEXT = (
-   EVAL_VIDEO_CONTEXT = (
     "**【動画の主旨・議題】** "
     "2025年10月4日の自民党総裁選で、決選投票（高市早苗氏185票・小泉進次郎氏156票）の末、"
     "高市早苗氏が女性初の新総裁に選出されたことを報じるニュース（1回目投票は高市氏183票・小泉氏164票で5候補による争い）。\n\n"
@@ -57,7 +52,6 @@ EVAL_VIDEO_CONTEXT = (
     "**【議論・批判の対象になりやすい点】** "
     "10月15日召集予定の臨時国会で新総理に指名される見通しだが、少数与党としての野党連携や、"
     "「ワークライフバランスを捨てる」「馬車馬のように働く」といった強い表現への賛否（覚悟への評価や働き方への懸念）が議論・批判の対象になりやすい。"
-)
 )
 
 # 2.5 4段階プリセットモード・初回自動判定・カスタムモードの定義 -------
@@ -334,20 +328,23 @@ def search_videos(query, max_results=12, page_token=None):
         return [], None
 
 def select_video(video_id: str, title: str):
-    """動画を確定し、字幕取得とコンテキスト生成を実行して画面を更新する"""
+    """動画を確定し、毎回まず字幕取得を試み、対象動画で取得失敗時だけ事前要約を使う"""
     st.session_state.update({
         "selected_video_id": video_id,
         "selected_title": title,
     })
     st.session_state.pop("analysis_df", None)
-    # ★変更②：対象動画IDのときだけ固定コンテキストを使い、IPブロックの影響を防ぐ
-    if video_id == EVAL_VIDEO_ID:
-        st.session_state["video_context"] = EVAL_VIDEO_CONTEXT
-    else:
-        with st.spinner("動画の文脈を解析中（字幕を取得・要約しています）..."):
-            transcript_text = get_video_transcript(video_id)
+    st.session_state.pop("transcript_error", None)
+    with st.spinner("動画の文脈を解析中（字幕を取得・要約しています）..."):
+        transcript_text = get_video_transcript(video_id)
+        if transcript_text.startswith("字幕取得不可") and video_id == EVAL_VIDEO_ID:
+            st.session_state["video_context"] = EVAL_VIDEO_CONTEXT
+            st.session_state["context_source"] = "fallback"
+            st.session_state["transcript_error"] = transcript_text
+        else:
             context_text = generate_video_context(title, transcript_text)
             st.session_state["video_context"] = context_text
+            st.session_state["context_source"] = "error" if transcript_text.startswith("字幕取得不可") else "live"
     st.rerun()
 
 def get_comments(video_id, max_comments=120):
@@ -630,6 +627,8 @@ for key, default in [
     ("next_page_token", None),
     ("last_query", ""),
     ("video_context", ""),
+    ("context_source", ""),
+    ("transcript_error", ""),
 ]:
     if key not in st.session_state:
         st.session_state[key] = default
@@ -691,41 +690,40 @@ if st.session_state["selected_video_id"] is None:
 else:
     vid = st.session_state["selected_video_id"]
     if st.button("🔙 検索に戻る"):
-        st.session_state.update({"selected_video_id": None, "video_context": ""})
+        st.session_state.update({
+            "selected_video_id": None,
+            "video_context": "",
+            "context_source": "",
+            "transcript_error": "",
+        })
         st.session_state.pop("analysis_df", None)
         st.rerun()
     
     st.video(f"https://www.youtube.com/watch?v={vid}")
     with st.expander("📝 解析された動画コンテキスト（LLM用前提知識）", expanded=False):
         st.info(st.session_state.get("video_context", "コンテキストなし"))
+        if st.session_state.get("context_source") == "fallback":
+            st.caption(f"※字幕取得に失敗したため、事前要約を使用しました（エラー内容: {st.session_state.get('transcript_error', '')}）")
 
-    # ★変更③：対象動画IDのときだけ固定CSVを読み込む分岐を追加
     if st.button("💬 コメント分析開始 (最大120件)"):
-        if vid == EVAL_VIDEO_ID and os.path.exists(EVAL_CSV_PATH):
-            loaded_df = pd.read_csv(EVAL_CSV_PATH, encoding="utf-8-sig")
-            st.session_state["analysis_df"] = loaded_df
-            st.success(f"✅ コメント分析が完了しました（{len(loaded_df)}件）。")
-        else:
-            with st.spinner("分析中..."):
-                comments = get_comments(vid, 120)
-                rows = []
-                progress = st.progress(0)
-                
-                current_video_context = st.session_state.get("video_context", "")
-                
-                with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
-                    future_to_c = {executor.submit(analyze_comment, c, current_video_context): c for c in comments}
-                    for i, f in enumerate(concurrent.futures.as_completed(future_to_c)):
-                        res = f.result()
-                        row = normalize_analysis_to_row(res)
-                        row["コメント"] = future_to_c[f]
-                        rows.append(row)
-                        progress.progress((i+1)/len(comments))
-                
-                df = pd.DataFrame(rows)
-                st.session_state["analysis_df"] = df
-
-# ★変更④：「📂 評価実験用：事前分析済みCSVを読み込む」のブロックを削除
+        with st.spinner("分析中..."):
+            comments = get_comments(vid, 120)
+            rows = []
+            progress = st.progress(0)
+            
+            current_video_context = st.session_state.get("video_context", "")
+            
+            with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
+                future_to_c = {executor.submit(analyze_comment, c, current_video_context): c for c in comments}
+                for i, f in enumerate(concurrent.futures.as_completed(future_to_c)):
+                    res = f.result()
+                    row = normalize_analysis_to_row(res)
+                    row["コメント"] = future_to_c[f]
+                    rows.append(row)
+                    progress.progress((i+1)/len(comments))
+            
+            df = pd.DataFrame(rows)
+            st.session_state["analysis_df"] = df
 
 if "analysis_df" in st.session_state:
     df = st.session_state["analysis_df"].copy()
