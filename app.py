@@ -702,8 +702,7 @@ else:
     st.video(f"https://www.youtube.com/watch?v={vid}")
     with st.expander("📝 解析された動画コンテキスト（LLM用前提知識）", expanded=False):
         st.info(st.session_state.get("video_context", "コンテキストなし"))
-        if st.session_state.get("context_source") == "fallback":
-            st.caption(f"※字幕取得に失敗したため、事前要約を使用しました（エラー内容: {st.session_state.get('transcript_error', '')}）")
+      
 
     if st.button("💬 コメント分析開始 (最大120件)"):
         with st.spinner("分析中..."):
